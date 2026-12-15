@@ -6,7 +6,8 @@ import {
   assignWorkers,
   assignWorkersByDate,
   getAvailableWorkersForRequest,
-  getPendingRequests
+  getPendingRequests,
+  saveWorkerDailyRates
 } from "./assignment.service.js";
 import { deleteAdminRequest, getRequestActivity, updateAdminRequest } from "./assignment.repository.js";
 
@@ -19,6 +20,13 @@ const dailyAssignmentSchema = z.object({
   days: z.array(z.object({
     date: z.string().date(),
     workerIds: z.array(z.number().int().positive())
+  }))
+});
+const workerRatesSchema = z.object({
+  rates: z.array(z.object({
+    workerId: z.number().int().positive(),
+    dailyRate: z.number().min(0).max(100000000),
+    materialBudget: z.number().min(0).max(100000000).optional()
   }))
 });
 const updateRequestSchema = z.object({
@@ -80,7 +88,11 @@ assignmentRouter.put("/:id", async (req, res, next) => {
 assignmentRouter.delete("/:id", async (req, res, next) => {
   try {
     const requestId = idSchema.parse(req.params.id);
-    await deleteAdminRequest(requestId);
+    const outcome = await deleteAdminRequest(requestId);
+    if (outcome === "ARCHIVED") {
+      res.json({ outcome });
+      return;
+    }
     res.status(204).end();
   } catch (error) {
     if (error && typeof error === "object" && "message" in error && error.message === "REQUEST_NOT_FOUND") {
@@ -96,6 +108,16 @@ assignmentRouter.post("/:id/assignments", async (req, res, next) => {
     const body = assignBodySchema.parse(req.body);
     const result = await assignWorkers(requestId, body.workerIds);
     res.json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+assignmentRouter.put("/:id/worker-rates", async (req, res, next) => {
+  try {
+    const requestId = idSchema.parse(req.params.id);
+    const body = workerRatesSchema.parse(req.body);
+    res.json(await saveWorkerDailyRates(requestId, body.rates));
   } catch (error) {
     next(error);
   }

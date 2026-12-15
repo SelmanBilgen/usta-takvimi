@@ -1,0 +1,3 @@
+ALTER TABLE cash_movements
+  MODIFY COLUMN account ENUM('CASH','HAND_CASH','BANK') NOT NULL,
+  MODIFY COLUMN destination_account ENUM('CASH','HAND_CASH','BANK') NULL;

@@ -1,11 +1,17 @@
-import { createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 
 export interface AccessIdentity {
-  role: "admin" | "customer" | "worker";
+  role: "admin" | "accountant" | "customer" | "worker";
   subject: string;
   clientId?: number;
   workerId?: number;
+  // Changes whenever the password changes, so tokens issued before a reset stop working.
+  credentialVersion?: string;
   expiresAt: number;
+}
+
+export function credentialVersion(passwordHash: string) {
+  return createHash("sha256").update(passwordHash).digest("hex").slice(0, 16);
 }
 
 function signingSecret() {
@@ -31,7 +37,7 @@ export function verifyAccessToken(token: string): AccessIdentity | null {
 
   try {
     const identity = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as AccessIdentity;
-    if (!identity.subject || !["admin", "customer", "worker"].includes(identity.role) || identity.expiresAt <= Date.now()) return null;
+    if (!identity.subject || !["admin", "accountant", "customer", "worker"].includes(identity.role) || identity.expiresAt <= Date.now()) return null;
     return identity;
   } catch {
     return null;

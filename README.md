@@ -23,6 +23,7 @@ UstaTakvimi, insaat sirketleri icin uzmanlik bazli musaitlik takvimi, musteri ta
 2. MySQL veritabanini hazirla ve [database/schema.sql](database/schema.sql) dosyasini calistir.
 3. Iskelet verisini yukle:
 	 - [database/seed.sql](database/seed.sql) dosyasini MySQL veritabanina calistir.
+	- Mevcut veritabaninda finans modulu zaten kuruluysa, [010_finance_document_tracking.sql](database/migrations/010_finance_document_tracking.sql), [011_bank_receipt_document_type.sql](database/migrations/011_bank_receipt_document_type.sql), [012_cash_movements.sql](database/migrations/012_cash_movements.sql), [013_hand_cash_account.sql](database/migrations/013_hand_cash_account.sql) ve [014_hand_cash_source_only.sql](database/migrations/014_hand_cash_source_only.sql) dosyalarini sirasiyla bir kez calistir. Sifirdan kurulumda tablolar schema.sql icinde bulunur.
 4. API ortam degiskenlerini olustur:
 	 - [apps/api/.env.example](apps/api/.env.example) dosyasini [apps/api/.env](apps/api/.env) olarak kopyala ve duzenle.
 	 - Varsayilan admin girisi: username=admin, password=admin123

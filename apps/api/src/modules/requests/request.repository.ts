@@ -33,9 +33,11 @@ export async function createRequest(input: CreateRequestInput): Promise<number> 
       end_date: input.endDate,
       status: "PENDING",
       description: input.description ?? null,
-      estimated_worker_count: input.estimatedWorkerCount
+      estimated_worker_count: input.estimatedWorkerCount,
+      estimated_cost: 0,
+      contract_total: 0,
+      archived_at: null
     });
-    return nextId;
   }
 
   let clientId = input.clientId;

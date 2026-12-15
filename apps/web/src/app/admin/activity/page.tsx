@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, MessageSquareText, Star } from "lucide-react";
+import { ArrowLeft, MessageSquareText, Receipt, Star } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { api } from "../../../lib/api";
@@ -11,15 +11,18 @@ import { formatDate, formatDateTime } from "../../../lib/date-format";
 interface ActivityRequest { requestId: number; clientName: string; expertiseName: string; status: string; createdAt: string }
 interface WorkUpdate { requestId: number; clientName: string; date: string; workerName: string; status: "IN_PROGRESS" | "COMPLETED"; workDescription: string; updatedAt: string }
 interface Review { requestId: number; clientName: string; rating: number; comment: string | null; createdAt: string }
-interface ActivityResponse { requests: ActivityRequest[]; workUpdates: WorkUpdate[]; reviews: Review[] }
+interface ProjectExpense { id: number; requestId: number; transactionDate: string; description: string | null; grossAmount: number; vatAmount: number; paidBy: "WORKER" | "COMPANY"; paymentMethod: string; workerName: string | null; receiptUrl: string | null; archivedAt: string | null }
+interface ActivityResponse { requests: ActivityRequest[]; workUpdates: WorkUpdate[]; reviews: Review[]; expenses: ProjectExpense[] }
 
 const requestStatuses: Record<string, string> = { PENDING: "Bekliyor", ASSIGNED: "Atandı", COMPLETED: "Tamamlandı", CANCELED: "İptal" };
+const money = new Intl.NumberFormat("tr-TR", { style: "currency", currency: "EUR" });
 
 export default function AdminActivityPage() {
   const router = useRouter();
   const [requests, setRequests] = useState<ActivityRequest[]>([]);
   const [workUpdates, setWorkUpdates] = useState<WorkUpdate[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
+  const [expenses, setExpenses] = useState<ProjectExpense[]>([]);
   const [selectedRequestId, setSelectedRequestId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -34,10 +37,12 @@ export default function AdminActivityPage() {
         const newestFirst = [...(response.requests ?? [])].sort((left, right) =>
           right.createdAt.localeCompare(left.createdAt) || right.requestId - left.requestId
         );
+        const requestedId = Number(new URLSearchParams(window.location.search).get("requestId"));
         setRequests(newestFirst);
         setWorkUpdates(response.workUpdates ?? []);
         setReviews(response.reviews ?? []);
-        setSelectedRequestId(newestFirst[0]?.requestId ?? null);
+        setExpenses(response.expenses ?? []);
+        setSelectedRequestId(newestFirst.some((request) => request.requestId === requestedId) ? requestedId : newestFirst[0]?.requestId ?? null);
       })
       .catch((loadError) => setError(loadError instanceof Error ? loadError.message : "İş kayıtları yüklenemedi."))
       .finally(() => setLoading(false));
@@ -47,6 +52,9 @@ export default function AdminActivityPage() {
   const selectedWorkUpdates = useMemo(() => workUpdates
     .filter((update) => update.requestId === selectedRequestId)
     .sort((left, right) => right.date.localeCompare(left.date) || right.updatedAt.localeCompare(left.updatedAt)), [selectedRequestId, workUpdates]);
+  const selectedExpenses = useMemo(() => expenses
+    .filter((expense) => expense.requestId === selectedRequestId)
+    .sort((left, right) => right.transactionDate.localeCompare(left.transactionDate) || right.id - left.id), [selectedRequestId, expenses]);
   const selectedReview = reviews.find((review) => review.requestId === selectedRequestId) ?? null;
 
   return (
@@ -73,6 +81,9 @@ export default function AdminActivityPage() {
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#e5e9e3] pb-4"><div><p className="text-xs font-bold uppercase tracking-[0.12em] text-[#b35e32]">Talep #{selectedRequest.requestId}</p><h2 className="mt-1 text-2xl font-black">{selectedRequest.clientName}</h2><p className="mt-1 text-sm text-slate-600">{selectedRequest.expertiseName} · {requestStatuses[selectedRequest.status] ?? selectedRequest.status}</p></div></div>
             <section className="mt-5"><div className="flex items-center gap-2"><MessageSquareText size={18} className="text-[#397568]" /><h3 className="font-bold">Usta açıklamaları</h3></div>
               {selectedWorkUpdates.length ? <div className="mt-3 space-y-3">{selectedWorkUpdates.map((item) => <article key={`${item.date}-${item.workerName}`} className="bg-[#f7f8f5] p-4"><div className="flex flex-wrap justify-between gap-2"><strong className="text-sm">{formatDate(item.date)} · {item.workerName}</strong><span className={`text-xs font-bold ${item.status === "COMPLETED" ? "text-emerald-800" : "text-amber-800"}`}>{item.status === "COMPLETED" ? "Tamamlandı" : "Devam ediyor"}</span></div><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">{item.workDescription}</p><p className="mt-2 text-xs text-slate-500">Güncelleme: {formatDateTime(item.updatedAt)}</p></article>)}</div> : <p className="mt-2 text-sm text-slate-500">Bu talep için henüz usta açıklaması yok.</p>}
+            </section>
+            <section className="mt-6 border-t border-[#e5e9e3] pt-5"><div className="flex items-center gap-2"><Receipt size={18} className="text-[#b35e32]" /><h3 className="font-bold">Proje harcamaları</h3></div>
+              {selectedExpenses.length ? <div className="mt-3 divide-y divide-[#e5e9e3] bg-[#f7f8f5]">{selectedExpenses.map((expense) => <article key={expense.id} className={`p-4 ${expense.archivedAt ? "opacity-60" : ""}`}><div className="flex flex-wrap justify-between gap-2"><strong className="text-sm">{formatDate(expense.transactionDate)} · {expense.description || `Harcama #${expense.id}`}</strong><span className="text-sm font-black">{money.format(expense.grossAmount)}</span></div><p className="mt-1 text-xs text-slate-500">{expense.paidBy === "WORKER" ? `Usta ödemesi${expense.workerName ? ` · ${expense.workerName}` : ""}` : "Firma ödemesi"} · KDV {money.format(expense.vatAmount)}{expense.archivedAt ? " · Arşivlenmiş" : ""}</p>{expense.receiptUrl && <a href={expense.receiptUrl} target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-xs font-bold text-[#245c51] underline">Fişi aç</a>}</article>)}</div> : <p className="mt-2 text-sm text-slate-500">Bu proje için henüz harcama kaydı yok.</p>}
             </section>
             <section className="mt-6 border-t border-[#e5e9e3] pt-5"><div className="flex items-center gap-2"><Star size={18} className="text-amber-600" /><h3 className="font-bold">Müşteri değerlendirmesi</h3></div>
               {selectedReview ? <div className="mt-3 bg-[#f7f8f5] p-4"><p className="flex items-center gap-1 text-amber-600">{Array.from({ length: selectedReview.rating }).map((_, index) => <Star key={index} size={17} fill="currentColor" />)}<span className="ml-1 text-sm font-bold text-slate-700">{selectedReview.rating}/5</span></p><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">{selectedReview.comment || "Yorum eklenmemiş."}</p><p className="mt-2 text-xs text-slate-500">{formatDateTime(selectedReview.createdAt)}</p></div> : <p className="mt-2 text-sm text-slate-500">Bu talep için henüz müşteri değerlendirmesi yok.</p>}

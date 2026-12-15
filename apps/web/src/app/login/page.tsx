@@ -8,7 +8,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { EditableImage } from "../../components/editable-image";
 
-interface AuthResponse { token: string; role: "admin" | "customer" | "worker"; username?: string; email?: string; displayName?: string }
+interface AuthResponse { token: string; role: "admin" | "accountant" | "customer" | "worker"; username?: string; email?: string; displayName?: string }
 
 export default function LoginPage() {
   const router = useRouter();
@@ -32,12 +32,12 @@ export default function LoginPage() {
       const response = await api.post<AuthResponse>(isRegistering ? "/auth/register" : "/auth/login", isRegistering
         ? { name, phone, email: identifier, password }
         : { identifier, password });
-      if (response.role === "admin") {
+      if (response.role === "admin" || response.role === "accountant") {
         localStorage.setItem("ustatakvimi_admin_token", response.token);
         localStorage.removeItem("ustatakvimi_customer_token");
         localStorage.removeItem("ustatakvimi_worker_token");
-        localStorage.setItem("ustatakvimi_account_name", response.username ?? identifier);
-        localStorage.setItem("ustatakvimi_account_role", "admin");
+        localStorage.setItem("ustatakvimi_account_name", response.username ?? response.displayName ?? identifier);
+        localStorage.setItem("ustatakvimi_account_role", response.role);
         router.push("/admin");
       } else if (response.role === "customer") {
         localStorage.setItem("ustatakvimi_customer_token", response.token);

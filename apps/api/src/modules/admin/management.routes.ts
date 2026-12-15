@@ -9,6 +9,8 @@ import { dbPool } from "../../shared/db/pool.js";
 import { hashPassword } from "../../shared/auth-token.js";
 import { ConflictError, NotFoundError, ValidationError } from "../../shared/errors/app-error.js";
 import { fallbackState, isDatabaseAvailable } from "../../shared/fallback-store.js";
+import { requireSuperAdminAuth } from "./admin.routes.js";
+import { listProjectExpenseRecords } from "../finance/finance.repository.js";
 
 const idSchema = z.coerce.number().int().positive();
 const imageReferenceSchema = z.union([
@@ -483,6 +485,101 @@ managementRouter.put("/workers/:id/account", async (req, res, next) => {
   }
 });
 
+managementRouter.post("/accountants", requireSuperAdminAuth, async (req, res, next) => {
+  try {
+    const input = z.object({
+      displayName: z.string().trim().min(2).max(150),
+      email: z.string().trim().email().max(254),
+      password: z.string().min(8).max(200),
+      hasAdminAccess: z.boolean().optional()
+    }).parse(req.body);
+    const email = input.email.toLowerCase();
+    const passwordHash = await hashPassword(input.password);
+    const hasAdminAccess = input.hasAdminAccess ?? false;
+    try {
+      await dbPool.execute<ResultSetHeader>(
+        "INSERT INTO accountant_accounts (email, password_hash, display_name, has_admin_access) VALUES (?, ?, ?, ?)",
+        [email, passwordHash, input.displayName, hasAdminAccess ? 1 : 0]
+      );
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === "ER_DUP_ENTRY") {
+        throw new ConflictError("Bu e-posta adresiyle bir maliyeci hesabı zaten var");
+      }
+      throw error;
+    }
+    return res.status(201).json({ email, displayName: input.displayName, hasAdminAccess });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+managementRouter.get("/accountants", requireSuperAdminAuth, async (_req, res, next) => {
+  try {
+    const [rows] = await dbPool.query<RowDataPacket[]>(
+      `SELECT id, email, display_name AS displayName, is_active AS isActive,
+              has_admin_access AS hasAdminAccess, created_at AS createdAt
+       FROM accountant_accounts ORDER BY created_at DESC`
+    );
+    return res.json({
+      accountants: rows.map((row) => ({
+        ...row,
+        isActive: Boolean(row.isActive),
+        hasAdminAccess: Boolean(row.hasAdminAccess)
+      }))
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+managementRouter.patch("/accountants/:id", requireSuperAdminAuth, async (req, res, next) => {
+  try {
+    const accountantId = idSchema.parse(req.params.id);
+    const input = z.object({
+      isActive: z.boolean().optional(),
+      hasAdminAccess: z.boolean().optional()
+    }).refine((value) => value.isActive !== undefined || value.hasAdminAccess !== undefined, {
+      message: "isActive veya hasAdminAccess alanlarından en az biri gerekli"
+    }).parse(req.body);
+
+    const assignments: string[] = [];
+    const values: Array<number> = [];
+    if (input.isActive !== undefined) {
+      assignments.push("is_active = ?");
+      values.push(input.isActive ? 1 : 0);
+    }
+    if (input.hasAdminAccess !== undefined) {
+      assignments.push("has_admin_access = ?");
+      values.push(input.hasAdminAccess ? 1 : 0);
+    }
+    const [result] = await dbPool.execute<ResultSetHeader>(
+      `UPDATE accountant_accounts SET ${assignments.join(", ")} WHERE id = ?`,
+      [...values, accountantId]
+    );
+    if (!result.affectedRows) throw new NotFoundError("Accountant not found");
+    return res.json({ id: accountantId, isActive: input.isActive, hasAdminAccess: input.hasAdminAccess });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// Used when an accountant forgets their password. Changing the hash also invalidates their existing tokens.
+managementRouter.post("/accountants/:id/reset-password", requireSuperAdminAuth, async (req, res, next) => {
+  try {
+    const accountantId = idSchema.parse(req.params.id);
+    const { password } = z.object({ password: z.string().min(8).max(200) }).parse(req.body);
+    const passwordHash = await hashPassword(password);
+    const [result] = await dbPool.execute<ResultSetHeader>(
+      "UPDATE accountant_accounts SET password_hash = ? WHERE id = ?",
+      [passwordHash, accountantId]
+    );
+    if (!result.affectedRows) throw new NotFoundError("Accountant not found");
+    return res.json({ id: accountantId, passwordReset: true });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 managementRouter.get("/activity", async (_req, res, next) => {
   try {
     if (!(await isDatabaseAvailable())) {
@@ -513,7 +610,7 @@ managementRouter.get("/activity", async (_req, res, next) => {
         comment: review.comment,
         createdAt: review.created_at
       }));
-      return res.json({ requests, workUpdates, reviews });
+      return res.json({ requests, workUpdates, reviews, expenses: await listProjectExpenseRecords() });
     }
     const [requests] = await dbPool.query<RowDataPacket[]>(
       `SELECT r.id AS requestId, c.company_or_name AS clientName, e.name AS expertiseName,
@@ -540,7 +637,7 @@ managementRouter.get("/activity", async (_req, res, next) => {
        FROM request_reviews v JOIN requests r ON r.id = v.request_id
        JOIN clients c ON c.id = v.client_id ORDER BY v.created_at DESC`
     );
-    return res.json({ requests, workUpdates, reviews });
+    return res.json({ requests, workUpdates, reviews, expenses: await listProjectExpenseRecords() });
   } catch (error) {
     return next(error);
   }

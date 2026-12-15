@@ -3,7 +3,8 @@ import { ResultSetHeader, RowDataPacket } from "mysql2";
 import { z } from "zod";
 
 import { dbPool } from "../../shared/db/pool.js";
-import { createAccessToken, hashPassword, verifyPassword } from "../../shared/auth-token.js";
+import { findActiveAccountantAccess } from "../../shared/accountant-access.js";
+import { createAccessToken, credentialVersion, hashPassword, verifyAccessToken, verifyPassword } from "../../shared/auth-token.js";
 import { ConflictError, UnauthorizedError } from "../../shared/errors/app-error.js";
 import { fallbackState } from "../../shared/fallback-store.js";
 import { isProduction } from "../../shared/config.js";
@@ -25,6 +26,13 @@ interface AccountRow extends RowDataPacket {
   email: string;
   passwordHash: string;
   displayName: string;
+}
+
+interface AccountantRow extends RowDataPacket {
+  email: string;
+  passwordHash: string;
+  displayName: string;
+  hasAdminAccess: number;
 }
 
 interface WorkerAccountRow extends RowDataPacket {
@@ -78,6 +86,26 @@ authRouter.post("/login", async (req, res, next) => {
       });
     }
 
+    let accountant: AccountantRow | undefined;
+    try {
+      const [accountantRows] = await dbPool.query<AccountantRow[]>(
+        "SELECT email, password_hash AS passwordHash, display_name AS displayName, has_admin_access AS hasAdminAccess FROM accountant_accounts WHERE email = ? AND is_active = 1 LIMIT 1",
+        [identifier.toLowerCase()]
+      );
+      accountant = accountantRows[0];
+    } catch (error) {
+      if (isProduction) throw error;
+    }
+    if (accountant && await verifyPassword(password, accountant.passwordHash)) {
+      return res.json({
+        token: createAccessToken({ role: "accountant", subject: accountant.email, credentialVersion: credentialVersion(accountant.passwordHash) }),
+        role: "accountant",
+        email: accountant.email,
+        displayName: accountant.displayName,
+        adminAccess: Boolean(accountant.hasAdminAccess)
+      });
+    }
+
     let workerAccount: WorkerAccountRow | undefined;
     try {
       const [rows] = await dbPool.query<WorkerAccountRow[]>(
@@ -111,6 +139,70 @@ authRouter.post("/login", async (req, res, next) => {
       email: workerAccount.email,
       displayName: workerAccount.displayName
     });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(4).max(200),
+  newPassword: z.string().min(8).max(200)
+});
+
+// Table names come from this fixed map, never from request input.
+const accountTableByRole = {
+  accountant: "accountant_accounts",
+  worker: "worker_accounts",
+  customer: "customer_accounts"
+} as const;
+
+authRouter.post("/change-password", async (req, res, next) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const identity = authHeader?.startsWith("Bearer ") ? verifyAccessToken(authHeader.slice("Bearer ".length).trim()) : null;
+    if (!identity || !(identity.role in accountTableByRole)) {
+      throw new UnauthorizedError("Giriş yapmanız gerekiyor");
+    }
+    const table = accountTableByRole[identity.role as keyof typeof accountTableByRole];
+    const { currentPassword, newPassword } = changePasswordSchema.parse(req.body);
+
+    const [rows] = await dbPool.query<RowDataPacket[]>(
+      `SELECT password_hash AS passwordHash FROM ${table} WHERE email = ? LIMIT 1`,
+      [identity.subject]
+    );
+    const storedHash = (rows[0] as { passwordHash: string } | undefined)?.passwordHash;
+    if (!storedHash || !(await verifyPassword(currentPassword, storedHash))) {
+      throw new UnauthorizedError("Mevcut şifre hatalı");
+    }
+
+    const passwordHash = await hashPassword(newPassword);
+    await dbPool.execute(`UPDATE ${table} SET password_hash = ? WHERE email = ?`, [passwordHash, identity.subject]);
+
+    const token = identity.role === "accountant"
+      ? createAccessToken({ role: "accountant", subject: identity.subject, credentialVersion: credentialVersion(passwordHash) })
+      : createAccessToken({ role: identity.role, subject: identity.subject, clientId: identity.clientId, workerId: identity.workerId });
+    return res.json({ token, role: identity.role });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// Lets the web app refresh an accountant's admin access without logging in again.
+authRouter.get("/session", async (req, res, next) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const identity = authHeader?.startsWith("Bearer ") ? verifyAccessToken(authHeader.slice("Bearer ".length).trim()) : null;
+    if (!identity || (identity.role !== "admin" && identity.role !== "accountant")) {
+      throw new UnauthorizedError("Giriş yapmanız gerekiyor");
+    }
+    if (identity.role === "admin") {
+      return res.json({ role: "admin", adminAccess: true });
+    }
+    const access = await findActiveAccountantAccess(identity.subject, identity.credentialVersion);
+    if (!access) {
+      throw new UnauthorizedError("Oturum geçersiz");
+    }
+    return res.json({ role: "accountant", adminAccess: access.adminAccess });
   } catch (error) {
     return next(error);
   }

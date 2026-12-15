@@ -88,6 +88,18 @@ select {
   background: #f5e6dc;
 }
 
+.availability-available:not(.date-range-edge):not(.date-range-middle) .fc-daygrid-day-frame {
+  background: #e8f5e9;
+}
+
+.availability-limited:not(.date-range-edge):not(.date-range-middle) .fc-daygrid-day-frame {
+  background: #fff4d6;
+}
+
+.availability-full:not(.date-range-edge):not(.date-range-middle) .fc-daygrid-day-frame {
+  background: #fde8e7;
+}
+
 .fc .fc-daygrid-day:hover {
   background: #f6f0e9;
   cursor: pointer;

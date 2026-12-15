@@ -18,16 +18,6 @@ function dateKey(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-function colorForStatus(status: DayStatus) {
-  if (status === "AVAILABLE") {
-    return "#22c55e";
-  }
-  if (status === "LIMITED") {
-    return "#f59e0b";
-  }
-  return "#ef4444";
-}
-
 export function CapacityCalendar({
   events,
   startDate,
@@ -61,14 +51,13 @@ export function CapacityCalendar({
         height="auto"
         dayCellClassNames={(arg) => {
           const date = dateKey(arg.date);
-          return date === startDate || date === endDate ? ["date-range-edge"] :
-            startDate && endDate && date > startDate && date < endDate ? ["date-range-middle"] : [];
+          const classes: string[] = [];
+          const status = events.find((event) => event.date === date)?.status;
+          if (status) classes.push(`availability-${status.toLowerCase()}`);
+          if (date === startDate || date === endDate) classes.push("date-range-edge");
+          else if (startDate && endDate && date > startDate && date < endDate) classes.push("date-range-middle");
+          return classes;
         }}
-        events={events.map((event) => ({
-          title: event.status === "AVAILABLE" ? "Müsait" : event.status === "LIMITED" ? "Sınırlı" : "Dolu",
-          date: event.date,
-          color: colorForStatus(event.status)
-        }))}
       />
     </div>
   );

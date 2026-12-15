@@ -17,6 +17,15 @@ interface WorkReport {
   updatedAt: string | null;
 }
 interface Review { rating: number; comment: string | null; createdAt: string }
+interface PaymentNotice {
+  id: number;
+  grossAmount: number;
+  paymentMethod: "CASH" | "BANK_TRANSFER" | "CARD";
+  description: string | null;
+  receiptUrl: string | null;
+  transactionDate: string;
+  confirmed: boolean;
+}
 interface CustomerRequest {
   id: number;
   expertiseName: string;
@@ -27,6 +36,8 @@ interface CustomerRequest {
   estimatedWorkerCount: number;
   assignments: WorkReport[];
   review: Review | null;
+  finance: { contractTotal: number; paidTotal: number };
+  payments: PaymentNotice[];
 }
 interface RequestsResponse { requests: CustomerRequest[] }
 interface ReviewDraft { rating: number; comment: string }
@@ -37,6 +48,16 @@ const statusLabels: Record<string, string> = {
   COMPLETED: "Tamamlandı",
   CANCELED: "İptal edildi"
 };
+
+const paymentMethodLabels: Record<string, string> = {
+  CASH: "Nakit",
+  BANK_TRANSFER: "Banka havalesi",
+  CARD: "Kart"
+};
+
+function formatMoney(value: number): string {
+  return new Intl.NumberFormat("tr-TR", { style: "currency", currency: "EUR" }).format(Number(value));
+}
 
 export default function CustomerPage() {
   const router = useRouter();
@@ -88,6 +109,24 @@ export default function CustomerPage() {
     }
   }
 
+  async function submitPayment(event: FormEvent<HTMLFormElement>, request: CustomerRequest) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    setSavingId(request.id);
+    setError(null);
+    setMessage(null);
+    try {
+      await api.postForm(`/customer/requests/${request.id}/payments`, new FormData(form));
+      form.reset();
+      setMessage("Ödemeniz bildirildi. Yönetici onayladıktan sonra ödenen tutara yansıyacak.");
+      await loadRequests();
+    } catch (paymentError) {
+      setError(paymentError instanceof Error ? paymentError.message : "Ödeme bildirimi gönderilemedi.");
+    } finally {
+      setSavingId(null);
+    }
+  }
+
   function logout() {
     localStorage.removeItem("ustatakvimi_customer_token");
     localStorage.removeItem("ustatakvimi_account_name");
@@ -100,7 +139,7 @@ export default function CustomerPage() {
       <header className="border-b border-[#dce4dc] bg-white">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-4 md:px-8">
           <div className="flex items-center gap-3"><Link href="/request" aria-label="Geri" className="grid h-9 w-9 place-items-center border border-slate-200"><ArrowLeft size={17} /></Link><div><p className="text-xs font-bold uppercase tracking-[0.14em] text-[#b35e32]">Müşteri hesabı</p><h1 className="text-xl font-black">{customerName}</h1></div></div>
-          <button onClick={logout} className="inline-flex items-center gap-2 text-sm font-semibold text-slate-600"><LogOut size={16} /> Çıkış</button>
+          <Link href="/hesap/sifre" className="text-sm font-semibold text-slate-600">Şifre</Link><button onClick={logout} className="inline-flex items-center gap-2 text-sm font-semibold text-slate-600"><LogOut size={16} /> Çıkış</button>
         </div>
       </header>
       <div className="mx-auto max-w-5xl px-4 py-7 md:px-8">
@@ -115,13 +154,24 @@ export default function CustomerPage() {
               return <>
             <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[0.12em] text-[#b35e32]">Talep #{request.id}</p><h3 className="mt-1 text-xl font-black">{request.expertiseName}</h3><p className="mt-1 text-sm text-slate-600">{formatDate(request.startDate)} – {formatDate(request.endDate)} · {request.estimatedWorkerCount} usta</p></div><span className="bg-[#e7ece5] px-3 py-1 text-xs font-bold">{statusLabels[request.status] ?? request.status}</span></div>
             {request.description && <p className="mt-4 border-l-2 border-slate-300 pl-3 text-sm leading-6 text-slate-600">{request.description}</p>}
+            {request.finance && <dl className="mt-4 grid max-w-md grid-cols-2 gap-3 text-sm"><div className="bg-[#f7f8f5] p-3"><dt className="text-xs font-bold uppercase tracking-[0.1em] text-slate-500">Sözleşme bedeli</dt><dd className="mt-1 font-black">{formatMoney(request.finance.contractTotal)}</dd></div><div className="bg-[#f7f8f5] p-3"><dt className="text-xs font-bold uppercase tracking-[0.1em] text-slate-500">Ödenen tutar</dt><dd className="mt-1 font-black text-emerald-800">{formatMoney(request.finance.paidTotal)}</dd></div></dl>}
+            <section className="mt-5 border-t border-[#e5e9e3] pt-4"><h4 className="font-bold">Ödeme bildirimleri</h4>
+              {(request.payments ?? []).length > 0 && <div className="mt-3 space-y-2">{request.payments.map((payment) => <div key={payment.id} className="flex flex-wrap items-center justify-between gap-2 bg-[#f7f8f5] p-3 text-sm"><span>{formatDate(payment.transactionDate)} · {formatMoney(payment.grossAmount)} · {paymentMethodLabels[payment.paymentMethod] ?? payment.paymentMethod}{payment.description ? ` · ${payment.description}` : ""}</span><span className={`text-xs font-bold ${payment.confirmed ? "text-emerald-800" : "text-amber-800"}`}>{payment.confirmed ? "Onaylandı" : "Onay bekliyor"}</span></div>)}</div>}
+              <form onSubmit={(event) => submitPayment(event, request)} className="mt-3 grid gap-3 sm:grid-cols-2">
+                <label className="text-sm font-semibold">Tutar (€)<input name="amount" type="number" step="0.01" min="0.01" required className="form-control mt-1" /></label>
+                <label className="text-sm font-semibold">Ödeme yöntemi<select name="paymentMethod" defaultValue="BANK_TRANSFER" className="form-control mt-1"><option value="BANK_TRANSFER">Banka havalesi</option><option value="CARD">Kart</option><option value="CASH">Nakit</option></select></label>
+                <label className="text-sm font-semibold sm:col-span-2">Açıklama<input name="description" maxLength={500} className="form-control mt-1" placeholder="Örn. 1. taksit" /></label>
+                <label className="text-sm font-semibold sm:col-span-2">Dekont (isteğe bağlı)<input name="receipt" type="file" accept="image/jpeg,image/png,image/webp" className="form-control mt-1" /></label>
+                <button disabled={savingId === request.id} className="bg-[#173f37] px-4 py-3 text-sm font-bold text-white sm:col-span-2 sm:justify-self-start">{savingId === request.id ? "Gönderiliyor..." : "Ödemeyi bildir"}</button>
+              </form>
+            </section>
             {visibleReports.length > 0 && <section className="mt-5 border-t border-[#e5e9e3] pt-4"><h4 className="font-bold">Yapılan işlemler</h4><div className="mt-3 space-y-2">{visibleReports.map((report) => <article key={report.assignmentId} className="bg-[#f7f8f5] p-3"><div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-sm">{formatDate(report.date)} · {report.workerName}</strong><span className={`text-xs font-bold ${report.status === "COMPLETED" ? "text-emerald-800" : "text-amber-800"}`}>{report.status === "COMPLETED" ? "Tamamlandı" : "Devam ediyor"}</span></div><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">{report.workDescription}</p>{report.updatedAt && <p className="mt-1 text-xs text-slate-500">Son güncelleme: {formatDateTime(report.updatedAt)}</p>}</article>)}</div></section>}
             {request.review ? <div className="mt-5 border-t border-[#e5e9e3] pt-4"><h4 className="font-bold">Değerlendirmeniz</h4><p className="mt-2 flex items-center gap-1 text-amber-600">{Array.from({ length: request.review.rating }).map((_, index) => <Star key={index} size={17} fill="currentColor" />)}<span className="ml-2 text-sm font-bold text-slate-700">{request.review.rating}/5</span></p>{request.review.comment && <p className="mt-2 text-sm text-slate-700">{request.review.comment}</p>}</div> : canReview ? <form onSubmit={(event) => submitReview(event, request)} className="mt-5 border-t border-[#e5e9e3] pt-4"><h4 className="font-bold">İşlem başladı. Değerlendirmeniz</h4><label className="mt-3 block text-sm font-semibold">Puan<select value={drafts[request.id]?.rating ?? 5} onChange={(event) => setDrafts((current) => ({ ...current, [request.id]: { ...(current[request.id] ?? { comment: "" }), rating: Number(event.target.value) } }))} className="form-control mt-1 max-w-40">{[5, 4, 3, 2, 1].map((rating) => <option key={rating} value={rating}>{rating} / 5</option>)}</select></label><label className="mt-3 block text-sm font-semibold">Yorum<textarea rows={3} maxLength={1000} value={drafts[request.id]?.comment ?? ""} onChange={(event) => setDrafts((current) => ({ ...current, [request.id]: { ...(current[request.id] ?? { rating: 5 }), comment: event.target.value } }))} className="form-control mt-1" placeholder="Hizmet deneyiminizi paylaşın" /></label><button disabled={savingId === request.id} className="mt-3 bg-[#173f37] px-4 py-3 text-sm font-bold text-white">{savingId === request.id ? "Kaydediliyor..." : "Değerlendirmeyi gönder"}</button></form> : null}
               </>;
             })()}
           </article>)}
         </div>}
-+      </div>
-+    </main>
+      </div>
+    </main>
   );
 }

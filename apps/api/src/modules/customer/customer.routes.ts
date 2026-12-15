@@ -6,6 +6,9 @@ import { verifyAccessToken } from "../../shared/auth-token.js";
 import { ConflictError, NotFoundError, UnauthorizedError, ValidationError } from "../../shared/errors/app-error.js";
 import { fallbackState, isDatabaseAvailable } from "../../shared/fallback-store.js";
 import { dbPool } from "../../shared/db/pool.js";
+import { receiptUpload, saveReceipt } from "../../shared/receipt-upload.js";
+import { createTransaction, getCustomerFinanceTotals, listCustomerPaymentNotices } from "../finance/finance.repository.js";
+import { parseInput } from "../finance/finance.routes.js";
 
 interface CustomerRequestRow extends RowDataPacket {
   id: number;
@@ -15,6 +18,7 @@ interface CustomerRequestRow extends RowDataPacket {
   status: string;
   description: string | null;
   estimatedWorkerCount: number;
+  contractTotal: number;
 }
 interface WorkReportRow extends RowDataPacket {
   requestId: number;
@@ -63,7 +67,7 @@ customerRouter.get("/requests", async (req, res, next) => {
   try {
     const { clientId } = customerIdentity(req);
     if (!(await isDatabaseAvailable())) {
-      const requests = fallbackState.requests.filter((request) => request.client_id === clientId).map((request) => {
+      const requests = await Promise.all(fallbackState.requests.filter((request) => request.client_id === clientId).map(async (request) => {
         const expertise = fallbackState.expertises.find((item) => item.id === request.expertise_id);
         const assignments = fallbackState.assignments.filter((item) => item.request_id === request.id).map((assignment) => {
           const report = fallbackState.workUpdates.find((item) => item.assignment_id === assignment.id);
@@ -86,10 +90,12 @@ customerRouter.get("/requests", async (req, res, next) => {
           status: request.status,
           description: request.description ?? null,
           estimatedWorkerCount: request.estimated_worker_count,
+          finance: await getCustomerFinanceTotals(request.id, request.contract_total),
+          payments: await listCustomerPaymentNotices(request.id),
           assignments,
           review: review ? { rating: review.rating, comment: review.comment, createdAt: review.created_at } : null
         };
-      });
+      }));
       return res.json({ requests });
     }
 
@@ -97,7 +103,8 @@ customerRouter.get("/requests", async (req, res, next) => {
       `SELECT r.id, e.name AS expertiseName,
               DATE_FORMAT(r.start_date, '%Y-%m-%d') AS startDate,
               DATE_FORMAT(r.end_date, '%Y-%m-%d') AS endDate,
-              r.status, r.description, r.estimated_worker_count AS estimatedWorkerCount
+              r.status, r.description, r.estimated_worker_count AS estimatedWorkerCount,
+              r.contract_total AS contractTotal
        FROM requests r JOIN expertises e ON e.id = r.expertise_id
        WHERE r.client_id = ? ORDER BY r.created_at DESC`,
       [clientId]
@@ -123,16 +130,66 @@ customerRouter.get("/requests", async (req, res, next) => {
       requestIds
     );
     return res.json({
-      requests: requests.map((request) => ({
+      requests: await Promise.all(requests.map(async ({ contractTotal, ...request }) => ({
         ...request,
+        finance: await getCustomerFinanceTotals(request.id, Number(contractTotal)),
+        payments: await listCustomerPaymentNotices(request.id),
         assignments: reports.filter((report) => report.requestId === request.id),
         review: reviews.find((review) => review.requestId === request.id) ?? null
-      }))
+      })))
     });
   } catch (error) {
     return next(error);
   }
 });
+
+const paymentFormSchema = z.object({
+  amount: z.coerce.number().positive().max(100_000_000).multipleOf(0.01),
+  paymentMethod: z.enum(["CASH", "BANK_TRANSFER", "CARD"]).default("BANK_TRANSFER"),
+  description: z.string().trim().max(500).optional().default("")
+});
+
+// Customer payments are notices: they stay out of balances until an admin confirms them.
+customerRouter.post("/requests/:requestId/payments", receiptUpload.single("receipt"), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { clientId } = customerIdentity(req);
+    const requestId = z.coerce.number().int().positive().parse(req.params.requestId);
+    const input = parseInput(paymentFormSchema, req.body);
+    if (!(await isCustomerRequest(clientId, requestId))) throw new NotFoundError("Request not found");
+
+    const receiptUrl = await saveReceipt(req.file);
+    const transaction = await createTransaction({
+      direction: "INCOME",
+      requestId,
+      taskId: null,
+      workerId: null,
+      paidBy: "COMPANY",
+      paymentMethod: input.paymentMethod,
+      vatRate: 0,
+      amount: input.amount,
+      amountIncludesVat: true,
+      description: input.description || null,
+      receiptUrl,
+      source: "CUSTOMER",
+      needsReview: true,
+      transactionDate: new Date().toISOString().slice(0, 10)
+    });
+    res.status(201).json({ transaction });
+  } catch (error) {
+    next(error);
+  }
+});
+
+async function isCustomerRequest(clientId: number, requestId: number): Promise<boolean> {
+  if (!(await isDatabaseAvailable())) {
+    return fallbackState.requests.some((item) => item.id === requestId && item.client_id === clientId);
+  }
+  const [rows] = await dbPool.execute<RowDataPacket[]>(
+    "SELECT id FROM requests WHERE id = ? AND client_id = ? LIMIT 1",
+    [requestId, clientId]
+  );
+  return rows.length > 0;
+}
 
 customerRouter.post("/requests/:requestId/review", async (req, res, next) => {
   try {

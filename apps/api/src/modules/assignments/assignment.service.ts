@@ -6,8 +6,24 @@ import {
   getRequestDetail,
   listExpertiseWorkers,
   listRequestAssignments,
-  listPendingRequests
+  listPendingRequests,
+  updateWorkerDailyRates
 } from "./assignment.repository.js";
+
+export async function saveWorkerDailyRates(
+  requestId: number,
+  rates: Array<{ workerId: number; dailyRate: number; materialBudget?: number }>
+) {
+  try {
+    await updateWorkerDailyRates(requestId, rates);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : "";
+    if (message === "REQUEST_NOT_FOUND") throw new NotFoundError("Request not found");
+    if (message === "WORKER_NOT_ASSIGNED") throw new ValidationError("Daily rates can only be set for workers assigned to this request");
+    throw error;
+  }
+  return { requestId, saved: rates.length };
+}
 
 export async function getPendingRequests() {
   const requests = await listPendingRequests();

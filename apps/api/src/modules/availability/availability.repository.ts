@@ -22,6 +22,10 @@ export async function getDailyCapacities(
       totalCapacity,
       usedCapacity: fallbackState.assignments
         .filter((assignment) => assignment.assignment_date === date)
+        .filter((assignment) => {
+          const request = fallbackState.requests.find((item) => item.id === assignment.request_id);
+          return request !== undefined && request.status !== "CANCELED" && request.archived_at === null;
+        })
         .filter((assignment) =>
           fallbackState.workers.some(
             (worker) => worker.id === assignment.worker_id && worker.expertise_id === expertiseId
@@ -51,8 +55,11 @@ export async function getDailyCapacities(
         SELECT COUNT(DISTINCT a.worker_id)
         FROM assignments a
         JOIN workers w2 ON w2.id = a.worker_id
+        JOIN requests r ON r.id = a.request_id
         WHERE w2.expertise_id = ?
           AND a.assignment_date = ds.d
+          AND r.status <> 'CANCELED'
+          AND r.archived_at IS NULL
       ) AS usedCapacity
     FROM date_span ds
     `,
